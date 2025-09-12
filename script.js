@@ -5,6 +5,8 @@ let poolMarkers = [];
 let currentUserPosition = null;
 let selectedDistance = null;
 let addressTimeout = null;
+let isSearching = false;
+let lastSearchValue = '';
 
 // Initialisation de la carte au chargement de la page
 document.addEventListener('DOMContentLoaded', function() {
@@ -31,6 +33,7 @@ function setupEventListeners() {
     // Écouter la touche Enter dans le champ d'adresse
     document.getElementById('addressInput').addEventListener('keypress', function(e) {
         if (e.key === 'Enter') {
+            e.preventDefault();
             searchAddress();
             hideSuggestions();
         }
@@ -38,70 +41,283 @@ function setupEventListeners() {
     
     // Cacher les suggestions quand on clique ailleurs
     document.addEventListener('click', function(e) {
+        // Ne pas cacher si on clique sur le champ ou les suggestions
         if (!e.target.closest('#addressInput') && !e.target.closest('#addressSuggestions')) {
-            hideSuggestions();
+            // Petit délai pour permettre le clic sur une suggestion
+            setTimeout(() => {
+                if (!isSearching) {
+                    hideSuggestions();
+                }
+            }, 200);
         }
     });
 }
 
-// Configuration de l'autocomplétion d'adresse
+// Configuration de l'autocomplétion d'adresse AMELIOREE
 function setupAddressAutocomplete() {
     const input = document.getElementById('addressInput');
+    const suggestionsContainer = document.getElementById('addressSuggestions');
     
+    // Afficher le message initial au focus
+    input.addEventListener('focus', function() {
+        const value = this.value.trim();
+        
+        if (value.length === 0) {
+            showInitialMessage();
+        } else if (value.length < 3) {
+            showMinCharMessage(value.length);
+        } else if (value !== lastSearchValue) {
+            // Relancer la recherche si la valeur a changé
+            handleInputChange(value);
+        }
+    });
+    
+    // Gérer la saisie
     input.addEventListener('input', function() {
         const value = this.value.trim();
         
-        // Clear previous timeout
-        if (addressTimeout) {
-            clearTimeout(addressTimeout);
-        }
-        
-        if (value.length < 3) {
-            hideSuggestions();
+        // Afficher le bon message selon la longueur
+        if (value.length === 0) {
+            showInitialMessage();
+            return;
+        } else if (value.length < 3) {
+            showMinCharMessage(value.length);
             return;
         }
         
-        // Debounce de 300ms
-        addressTimeout = setTimeout(() => {
-            fetchAddressSuggestions(value);
-        }, 300);
+        // Lancer la recherche
+        handleInputChange(value);
     });
 }
 
-// Récupérer les suggestions d'adresse
+// Gérer le changement d'input avec debounce de 2 secondes
+function handleInputChange(value) {
+    // Annuler la recherche précédente
+    if (addressTimeout) {
+        clearTimeout(addressTimeout);
+    }
+    
+    // Afficher le spinner immédiatement
+    showLoadingMessage();
+    
+    // Sauvegarder la valeur de recherche
+    lastSearchValue = value;
+    
+    // Lancer la recherche après 2 secondes
+    addressTimeout = setTimeout(() => {
+        fetchAddressSuggestions(value);
+    }, 2000);
+}
+
+// Afficher le message initial
+function showInitialMessage() {
+    const container = document.getElementById('addressSuggestions');
+    container.innerHTML = `
+        <div class="px-4 py-3 text-gray-500 text-sm">
+            <i class="fas fa-keyboard mr-2"></i>
+            Entrez au moins 3 caractères pour lancer la recherche
+        </div>
+    `;
+    container.classList.remove('hidden');
+}
+
+// Afficher le message pour moins de 3 caractères
+function showMinCharMessage(currentLength) {
+    const container = document.getElementById('addressSuggestions');
+    const remaining = 3 - currentLength;
+    container.innerHTML = `
+        <div class="px-4 py-3 text-gray-500 text-sm">
+            <i class="fas fa-info-circle mr-2 text-blue-400"></i>
+            Encore ${remaining} caractère${remaining > 1 ? 's' : ''} pour lancer la recherche
+        </div>
+    `;
+    container.classList.remove('hidden');
+}
+
+// Afficher le message de chargement
+function showLoadingMessage() {
+    const container = document.getElementById('addressSuggestions');
+    container.innerHTML = `
+        <div class="px-4 py-3 text-gray-600 text-sm flex items-center">
+            <div class="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-500 mr-3"></div>
+            <span>Recherche en cours...</span>
+        </div>
+    `;
+    container.classList.remove('hidden');
+    isSearching = true;
+}
+
+// Récupérer les suggestions d'adresse AMELIOREE
 async function fetchAddressSuggestions(query) {
-    // Ajouter ", Paris" si pas déjà présent
-    const searchQuery = query.toLowerCase().includes('paris') ? query : `${query}, Paris, France`;
+    isSearching = true;
     
     try {
-        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery)}&limit=5&countrycodes=fr&viewbox=2.2,48.8,2.5,48.95&bounded=1`);
-        const data = await response.json();
+        // Plusieurs stratégies de recherche pour améliorer les résultats
+        let data = [];
+        
+        // Stratégie 1 : Recherche avec "Paris" ajouté
+        let searchQuery = query;
+        if (!query.toLowerCase().includes('paris')) {
+            searchQuery = `${query}, Paris`;
+        }
+        
+        let response = await fetch(
+            `https://nominatim.openstreetmap.org/search?` + 
+            `format=json&` +
+            `q=${encodeURIComponent(searchQuery)}&` +
+            `limit=5&` +
+            `countrycodes=fr&` +
+            `addressdetails=1&` +
+            `accept-language=fr`
+        );
+        
+        if (response.ok) {
+            data = await response.json();
+        }
+        
+        // Si pas de résultats avec Paris, essayer sans
+        if ((!data || data.length === 0) && searchQuery !== query) {
+            response = await fetch(
+                `https://nominatim.openstreetmap.org/search?` + 
+                `format=json&` +
+                `q=${encodeURIComponent(query)}&` +
+                `limit=5&` +
+                `countrycodes=fr&` +
+                `addressdetails=1&` +
+                `accept-language=fr`
+            );
+            
+            if (response.ok) {
+                data = await response.json();
+            }
+        }
+        
+        // Si toujours pas de résultats, essayer avec "France"
+        if (!data || data.length === 0) {
+            searchQuery = `${query}, France`;
+            response = await fetch(
+                `https://nominatim.openstreetmap.org/search?` + 
+                `format=json&` +
+                `q=${encodeURIComponent(searchQuery)}&` +
+                `limit=5&` +
+                `addressdetails=1&` +
+                `accept-language=fr`
+            );
+            
+            if (response.ok) {
+                data = await response.json();
+            }
+        }
         
         if (data && data.length > 0) {
-            displaySuggestions(data);
+            // Filtrer et prioriser les résultats parisiens
+            const parisResults = data.filter(item => {
+                const displayName = item.display_name.toLowerCase();
+                return displayName.includes('paris') || 
+                       displayName.includes('île-de-france');
+            });
+            
+            const otherResults = data.filter(item => {
+                const displayName = item.display_name.toLowerCase();
+                return !displayName.includes('paris') && 
+                       !displayName.includes('île-de-france');
+            });
+            
+            // Combiner les résultats (Paris en premier)
+            const combinedResults = [...parisResults, ...otherResults].slice(0, 5);
+            
+            if (combinedResults.length > 0) {
+                displaySuggestions(combinedResults);
+            } else {
+                showNoResultsMessage();
+            }
         } else {
-            hideSuggestions();
+            showNoResultsMessage();
         }
     } catch (error) {
         console.error('Erreur lors de la récupération des suggestions:', error);
-        hideSuggestions();
+        showErrorMessage();
+    } finally {
+        isSearching = false;
     }
 }
 
-// Afficher les suggestions
+// Afficher un message d'erreur
+function showErrorMessage() {
+    const container = document.getElementById('addressSuggestions');
+    container.innerHTML = `
+        <div class="px-4 py-3 text-red-500 text-sm">
+            <i class="fas fa-exclamation-triangle mr-2"></i>
+            Erreur de connexion. Veuillez réessayer.
+        </div>
+    `;
+    container.classList.remove('hidden');
+}
+
+// Afficher le message "aucun résultat"
+function showNoResultsMessage() {
+    const container = document.getElementById('addressSuggestions');
+    container.innerHTML = `
+        <div class="px-4 py-3 text-gray-500 text-sm">
+            <i class="fas fa-search-minus mr-2"></i>
+            Aucune adresse trouvée. Essayez d'être plus précis ou vérifiez l'orthographe.
+        </div>
+    `;
+    container.classList.remove('hidden');
+}
+
+// Afficher les suggestions AMELIOREE
 function displaySuggestions(suggestions) {
     const container = document.getElementById('addressSuggestions');
     
-    container.innerHTML = suggestions.map(suggestion => {
+    container.innerHTML = suggestions.map((suggestion, index) => {
+        // Formater l'adresse de manière plus lisible
         const parts = suggestion.display_name.split(',');
-        const mainText = parts.slice(0, 2).join(', ');
-        const secondaryText = parts.slice(2, 4).join(', ');
+        let mainText = '';
+        let secondaryText = '';
+        
+        // Essayer d'extraire l'adresse principale
+        if (suggestion.address) {
+            const addr = suggestion.address;
+            mainText = [
+                addr.house_number,
+                addr.road || addr.pedestrian || addr.footway,
+                addr.suburb || addr.neighbourhood
+            ].filter(Boolean).join(' ');
+            
+            if (!mainText) {
+                mainText = parts[0];
+            }
+            
+            secondaryText = [
+                addr.postcode,
+                addr.city || addr.town || addr.municipality || 'Paris',
+                addr.state
+            ].filter(Boolean).join(', ');
+        } else {
+            mainText = parts.slice(0, 2).join(', ').trim();
+            secondaryText = parts.slice(2, 4).join(', ').trim();
+        }
+        
+        // Échapper les caractères spéciaux
+        const escapedDisplayName = suggestion.display_name.replace(/'/g, "\\'").replace(/"/g, '\\"');
+        
+        // Indiquer si c'est à Paris
+        const isParis = suggestion.display_name.toLowerCase().includes('paris');
         
         return `
-            <div class="suggestion-item px-4 py-3 hover:bg-gray-100 cursor-pointer transition-colors"
-                 onclick="selectSuggestion(${suggestion.lat}, ${suggestion.lon}, '${suggestion.display_name.replace(/'/g, "\\'")}')">
-                <div class="font-medium text-gray-800">${mainText}</div>
-                <div class="text-sm text-gray-500">${secondaryText}</div>
+            <div class="suggestion-item px-4 py-3 hover:bg-blue-50 cursor-pointer transition-colors ${index === 0 ? 'bg-gray-50' : ''}"
+                 data-lat="${suggestion.lat}"
+                 data-lon="${suggestion.lon}"
+                 data-display-name="${escapedDisplayName}"
+                 onclick="selectSuggestion(${suggestion.lat}, ${suggestion.lon}, '${escapedDisplayName}')">
+                <div class="flex items-start justify-between">
+                    <div class="flex-1">
+                        <div class="font-medium text-gray-800">${mainText}</div>
+                        ${secondaryText ? `<div class="text-sm text-gray-500 mt-1">${secondaryText}</div>` : ''}
+                    </div>
+                    ${isParis ? '<span class="ml-2 text-xs bg-blue-100 text-blue-600 px-2 py-1 rounded">Paris</span>' : ''}
+                </div>
             </div>
         `;
     }).join('');
@@ -111,12 +327,23 @@ function displaySuggestions(suggestions) {
 
 // Cacher les suggestions
 function hideSuggestions() {
-    document.getElementById('addressSuggestions').classList.add('hidden');
+    const container = document.getElementById('addressSuggestions');
+    container.classList.add('hidden');
+    container.innerHTML = '';
+    isSearching = false;
 }
 
-// Sélectionner une suggestion
+// Sélectionner une suggestion AMELIOREE
 function selectSuggestion(lat, lon, displayName) {
-    document.getElementById('addressInput').value = displayName;
+    // Annuler toute recherche en cours
+    if (addressTimeout) {
+        clearTimeout(addressTimeout);
+    }
+    
+    // Nettoyer le nom d'affichage
+    const cleanDisplayName = displayName.replace(/\\'/g, "'").replace(/\\"/g, '"');
+    
+    document.getElementById('addressInput').value = cleanDisplayName;
     hideSuggestions();
     updateUserPosition(lat, lon);
     showNotification('Adresse sélectionnée', 'success');
@@ -234,7 +461,7 @@ function getCurrentLocation() {
     }
 }
 
-// Rechercher une adresse
+// Rechercher une adresse AMELIOREE
 async function searchAddress() {
     const address = document.getElementById('addressInput').value.trim();
     
@@ -246,30 +473,60 @@ async function searchAddress() {
     showLoading(true);
     hideSuggestions();
     
-    // Ajouter ", Paris" si pas déjà présent
-    const searchQuery = address.toLowerCase().includes('paris') ? address : `${address}, Paris, France`;
-    
     try {
-        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(searchQuery)}&limit=1&countrycodes=fr`);
-        const data = await response.json();
+        // Essayer plusieurs variantes pour améliorer les chances de trouver
+        let searchQueries = [
+            address,
+            `${address}, Paris`,
+            `${address}, Paris, France`,
+            `${address}, France`
+        ];
+        
+        let data = null;
+        
+        for (let searchQuery of searchQueries) {
+            const response = await fetch(
+                `https://nominatim.openstreetmap.org/search?` +
+                `format=json&` +
+                `q=${encodeURIComponent(searchQuery)}&` +
+                `limit=1&` +
+                `countrycodes=fr&` +
+                `addressdetails=1&` +
+                `accept-language=fr`
+            );
+            
+            if (response.ok) {
+                const result = await response.json();
+                if (result && result.length > 0) {
+                    data = result;
+                    break;
+                }
+            }
+        }
         
         if (data && data.length > 0) {
             const lat = parseFloat(data[0].lat);
             const lng = parseFloat(data[0].lon);
             
-            // Vérifier que c'est bien dans Paris ou proche
+            updateUserPosition(lat, lng);
+            
+            // Vérifier si c'est dans Paris
             if (lat >= 48.815 && lat <= 48.902 && lng >= 2.225 && lng <= 2.470) {
-                updateUserPosition(lat, lng);
-                showNotification('Adresse trouvée', 'success');
+                showNotification('Adresse trouvée à Paris', 'success');
             } else {
-                showNotification('Cette adresse semble être en dehors de Paris', 'warning');
+                const displayName = data[0].display_name.toLowerCase();
+                if (displayName.includes('île-de-france') || displayName.includes('france')) {
+                    showNotification('Adresse trouvée (hors Paris)', 'warning');
+                } else {
+                    showNotification('Adresse trouvée', 'success');
+                }
             }
         } else {
-            showNotification('Adresse non trouvée. Essayez d\'être plus précis.', 'error');
+            showNotification('Adresse non trouvée. Essayez l\'autocomplétion pour de meilleurs résultats.', 'error');
         }
     } catch (error) {
         console.error('Erreur de géocodage:', error);
-        showNotification('Erreur lors de la recherche de l\'adresse.', 'error');
+        showNotification('Erreur lors de la recherche. Veuillez réessayer.', 'error');
     } finally {
         showLoading(false);
     }
@@ -625,7 +882,7 @@ style.textContent = `
     
     /* Style pour les suggestions d'adresse */
     .suggestion-item:hover {
-        background-color: #f3f4f6;
+        background-color: #dbeafe !important;
     }
     
     .suggestion-item:first-child {
@@ -636,6 +893,16 @@ style.textContent = `
     .suggestion-item:last-child {
         border-bottom-left-radius: 0.5rem;
         border-bottom-right-radius: 0.5rem;
+    }
+    
+    /* Animation du spinner */
+    @keyframes spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+    }
+    
+    .animate-spin {
+        animation: spin 1s linear infinite;
     }
 `;
 document.head.appendChild(style);
